@@ -1,3 +1,4 @@
+import { DEFAULT_WANT_SCORE } from "@fsf/engine";
 import { z } from "zod";
 
 const bool = z
@@ -14,6 +15,8 @@ const Env = z.object({
   CLASSIFIER: z.enum(["haiku", "jev"]).default("haiku"),
   /** Override the classifier's OpenRouter model id. */
   CLASSIFIER_MODEL: z.string().trim().optional(),
+  /** Haiku scores the fit 0-100; at or above this it's a 'want' and alerts. */
+  HAIKU_WANT_SCORE: z.coerce.number().int().min(1).max(100).default(DEFAULT_WANT_SCORE),
   /** jev returns a probability; at or above this it's a 'want'. */
   JEV_WANT_THRESHOLD: z.coerce.number().min(0).max(1).default(0.5),
   /** Shadow mode: classify and record everything, but send nothing. */

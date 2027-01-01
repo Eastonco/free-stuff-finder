@@ -19,7 +19,7 @@ export type PostDetail = {
 
 export type Verdict = {
   label: "want" | "skip";
-  score: number; // 0-100 confidence it matches
+  score: number; // 0-100, how well it fits the request
   reason: string;
   /** Set when classification failed and this verdict is the fail-open default. */
   error?: { kind: string; retryable: boolean };

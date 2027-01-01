@@ -3,7 +3,7 @@
 // Every action re-checks who's signed in: server actions are public endpoints,
 // whatever page renders them. Owners edit their own; admins edit anyone's.
 import { and, eq, ne, searches, users } from "@fsf/db";
-import { parseExcludeFilters } from "@fsf/engine";
+import { parseExcludeFilters, searchKey } from "@fsf/engine";
 import { validateNotify, validatePickup, validateSearch } from "@fsf/engine/validate";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
@@ -23,6 +23,17 @@ async function editableSearch(searchId: number) {
   const [search] = await db.select().from(searches).where(eq(searches.id, searchId)).limit(1);
   if (!search || (search.userId !== user.id && !user.isAdmin)) return { user, search: null };
   return { user, search };
+}
+
+const DUPLICATE_SEARCH =
+  "There's already a search for this. To cover another area, add its URL to that search instead.";
+
+async function hasSameSearch(ownerId: number, key: string): Promise<boolean> {
+  const rows = await db
+    .select({ prompt: searches.preferencePrompt, filters: searches.excludeFilters })
+    .from(searches)
+    .where(eq(searches.userId, ownerId));
+  return rows.some((r) => searchKey(r.prompt, r.filters) === key);
 }
 
 const readSearch = (fd: FormData): SearchValues => ({
@@ -45,14 +56,19 @@ export async function saveSearch(_prev: FormResult<SearchValues>, fd: FormData):
     active: values.active,
   };
   const searchId = Number(fd.get("searchId") ?? 0);
+  const key = searchKey(fields.preferencePrompt, fields.excludeFilters);
 
   if (searchId) {
     const { search } = await editableSearch(searchId);
     if (!search) return { errors: ["Search not found."], values };
+    // only when it becomes a duplicate: an existing one must stay editable (to pause it, say)
+    const changed = key !== searchKey(search.preferencePrompt, search.excludeFilters);
+    if (changed && (await hasSameSearch(search.userId, key))) return { errors: [DUPLICATE_SEARCH], values };
     await db.update(searches).set(fields).where(eq(searches.id, search.id));
   } else {
     // admins may create on someone's behalf; everyone else creates their own
     const ownerId = user.isAdmin && fd.get("userId") ? Number(fd.get("userId")) : user.id;
+    if (await hasSameSearch(ownerId, key)) return { errors: [DUPLICATE_SEARCH], values };
     await db.insert(searches).values({ ...fields, userId: ownerId });
   }
 

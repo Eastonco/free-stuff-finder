@@ -8,6 +8,7 @@ describe("loadConfig", () => {
     const c = loadConfig({ OPENROUTER_API_KEY: "sk-or" });
     expect(c.CLASSIFIER).toBe("haiku");
     expect(c.JEV_WANT_THRESHOLD).toBe(0.5);
+    expect(c.HAIKU_WANT_SCORE).toBe(70);
   });
 
   it("accepts jev and rejects unknown classifiers", () => {

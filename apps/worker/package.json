@@ -8,7 +8,9 @@
     "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "eval:classifier": "tsx --env-file-if-exists=../../.env scripts/eval-classifier.ts"
+    "eval:classifier": "tsx --env-file-if-exists=../../.env scripts/eval-classifier.ts",
+    "replay:matches": "tsx --env-file-if-exists=../../.env scripts/replay-matches.ts",
+    "searches:merge": "tsx --env-file-if-exists=../../.env scripts/merge-searches.ts"
   },
   "dependencies": {
     "@fsf/db": "workspace:*",

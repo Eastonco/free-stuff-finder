@@ -18,6 +18,7 @@ import { runMatch } from "../src/jobs/match";
 import { runNotify } from "../src/jobs/notify";
 import { runSchedule } from "../src/jobs/schedule";
 import { runScrape } from "../src/jobs/scrape";
+import { findDuplicateSearches, mergeDuplicateSearches } from "../src/merge-searches";
 import { freshTestDb, resetTables, searchPage, testCtx, testDbName } from "./helpers";
 
 const URL_A = "https://seattle.craigslist.org/search/zip?lat=1";
@@ -261,6 +262,128 @@ describe.skipIf(!testDbName)("worker jobs (Postgres)", () => {
     expect(await runNotify(t.ctx, { matchId }, firstTry)).toBe("already sent");
     expect(t.sent).toEqual([{ channel: "ntfy", target: "jo-topic", title: "Free couch" }]);
     expect((await conn.db.select().from(notifications))[0]).toMatchObject({ status: "sent", attempts: 1 });
+  });
+
+  describe("one alert per person per item", () => {
+    /** A decided 'want' for `searchId` on a post, creating the post unless given its id. */
+    async function wantMatch(searchId: number, post: number | { id: string; title?: string; description?: string }) {
+      const postId =
+        typeof post === "number"
+          ? post
+          : (
+              await conn.db
+                .insert(posts)
+                .values({
+                  sourceId: post.id,
+                  link: `https://www.craigslist.org/view/d/x/${post.id}`,
+                  title: post.title ?? "Free couch",
+                  description: post.description ?? null,
+                })
+                .returning()
+            )[0]!.id;
+      const [m] = await conn.db
+        .insert(matches)
+        .values({ searchId, postId, status: "classified", label: "want", score: 80, reason: "r" })
+        .returning();
+      return { matchId: m!.id, postId };
+    }
+    const addSearch = async (userId: number) =>
+      (
+        await conn.db
+          .insert(searches)
+          .values({ userId, urls: [URL_A], preferencePrompt: "seating", excludeFilters: [], active: true })
+          .returning()
+      )[0]!;
+
+    it("skips a post the same user already got through another search, but not for someone else", async () => {
+      const { user, search } = await seedSearch();
+      const other = await addSearch(user.id);
+      const stranger = (await seedSearch()).search;
+      const t = testCtx(conn.db);
+
+      const first = await wantMatch(search.id, { id: "a" });
+      const second = await wantMatch(other.id, first.postId);
+      const theirs = await wantMatch(stranger.id, first.postId);
+      expect(await runNotify(t.ctx, first, firstTry)).toBe("sent");
+      expect(await runNotify(t.ctx, second, firstTry)).toBe("duplicate");
+      expect(await runNotify(t.ctx, second, firstTry)).toBe("already sent");
+      expect(await runNotify(t.ctx, theirs, firstTry)).toBe("sent");
+      expect(t.sent).toHaveLength(2);
+    });
+
+    it("skips a recent repost, but not an old one or one that only shares a title", async () => {
+      const { search } = await seedSearch();
+      const t = testCtx(conn.db);
+      const send = async (post: { id: string; description?: string }) =>
+        runNotify(t.ctx, await wantMatch(search.id, post), firstTry);
+
+      expect(await send({ id: "a", description: "Blue, 3 seats" })).toBe("sent");
+      expect(await send({ id: "b", description: "Blue, 3 seats" })).toBe("duplicate");
+      expect(await send({ id: "c", description: "Green, sagging" })).toBe("sent");
+      expect(await send({ id: "d" })).toBe("sent");
+      expect(await send({ id: "e" })).toBe("sent"); // no description: can't tell, so alert
+
+      t.ctx.now = () => new Date(Date.now() + 8 * 24 * 60 * 60_000);
+      expect(await send({ id: "f", description: "Blue, 3 seats" })).toBe("sent");
+    });
+
+    it("still sends when the earlier alert failed or was only a dry run", async () => {
+      const { user, search } = await seedSearch();
+      const other = await addSearch(user.id);
+      const t = testCtx(conn.db, { notify: async () => ({ ok: false, error: "HTTP 400", retryable: false }) });
+      const first = await wantMatch(search.id, { id: "a" });
+      expect(await runNotify(t.ctx, first, firstTry)).toBe("failed");
+      expect(await runNotify(testCtx(conn.db).ctx, await wantMatch(other.id, first.postId), firstTry)).toBe("sent");
+
+      const dry = testCtx(conn.db);
+      dry.ctx.settings.notifyDryRun = true;
+      const third = await wantMatch(search.id, { id: "b" });
+      expect(await runNotify(dry.ctx, third, firstTry)).toBe("dry_run");
+      expect(await runNotify(testCtx(conn.db).ctx, await wantMatch(other.id, third.postId), firstTry)).toBe("sent");
+    });
+  });
+
+  it("merges one person's duplicate searches, pausing the extras, without re-alerting", async () => {
+    const { user, search } = await seedSearch({ urls: [URL_A] });
+    const URL_B = "https://seattle.craigslist.org/search/zip?lat=2";
+    const add = async (userId: number, prompt: string, filters: string[] = []) =>
+      (
+        await conn.db
+          .insert(searches)
+          .values({
+            userId,
+            urls: [URL_B, `${URL_A}#search=2~gallery~0`],
+            preferencePrompt: prompt,
+            excludeFilters: filters,
+            active: true,
+          })
+          .returning()
+      )[0]!;
+    const dupe = await add(user.id, " A Couch. ");
+    const filtered = await add(user.id, "a couch", ["pink"]); // different filters: a different search
+    const stranger = (await seedSearch()).search;
+
+    const report = await findDuplicateSearches(conn.db);
+    expect(report.groups).toMatchObject([{ keepId: search.id, pauseIds: [dupe.id], urls: [URL_A, URL_B] }]);
+    expect(report.shared).toHaveLength(1);
+    const state = async () =>
+      (await conn.db.select().from(searches).orderBy(searches.id)).map((s) => [s.id, s.active, s.urls.length]);
+    const before = await state();
+    expect(before.every(([, active]) => active)).toBe(true); // finding changes nothing
+
+    await mergeDuplicateSearches(conn.db);
+    expect(await state()).toEqual([
+      [search.id, true, 2],
+      [dupe.id, false, 2],
+      [filtered.id, true, 2],
+      [stranger.id, true, 1],
+    ]);
+    expect((await findDuplicateSearches(conn.db)).groups).toEqual([]);
+
+    const t = testCtx(conn.db, { pages: { [URL_A]: searchPage([]), [URL_B]: searchPage([{ id: "p1", title: "x" }]) } });
+    await runSchedule(t.ctx);
+    const [b] = await conn.db.select().from(searchUrls).where(eq(searchUrls.url, URL_B));
+    expect(await runScrape(t.ctx, { searchUrlId: b!.id })).toMatchObject({ baselined: 2, queued: 0 });
   });
 
   it("dry-run records without sending", async () => {
