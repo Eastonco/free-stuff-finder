@@ -119,6 +119,34 @@ describe.skipIf(!testDbName)("app actions (Postgres)", () => {
       expect((await allSearches())[1]?.userId).toBe(bob.id);
     });
 
+    it("refuses a second search for the same thing, per person", async () => {
+      await expect(saveSearch(null, searchForm())).rejects.toThrow("REDIRECT");
+      const again = {
+        prompt: " A couch. ",
+        filters: "stained, Broken",
+        urls: "https://seattle.craigslist.org/search/see/zip",
+      };
+      expect((await saveSearch(null, searchForm(again)))?.errors).toEqual([
+        expect.stringContaining("already a search"),
+      ]);
+      await expect(saveSearch(null, searchForm({ ...again, filters: "" }))).rejects.toThrow("REDIRECT"); // other filters
+
+      h.user = bob;
+      await expect(saveSearch(null, searchForm())).rejects.toThrow("REDIRECT");
+      expect(await allSearches()).toHaveLength(3);
+    });
+
+    it("won't rename a search into a duplicate, but lets existing duplicates be edited", async () => {
+      const a = await seedSearch(conn.db, alice.id, { prompt: "a couch" });
+      const b = await seedSearch(conn.db, alice.id, { prompt: "a couch." });
+      const c = await seedSearch(conn.db, alice.id, { prompt: "a desk" });
+      const edit = (id: number, active = "on") =>
+        saveSearch(null, form({ searchId: String(id), prompt: "a couch", urls: a.urls[0]!, filters: "", active }));
+      expect((await edit(c.id))?.errors).toHaveLength(1);
+      await expect(edit(b.id, "")).rejects.toThrow("REDIRECT");
+      expect((await allSearches()).map((s) => s.active)).toEqual([true, false, true]);
+    });
+
     it("edits your own search", async () => {
       const mine = await seedSearch(conn.db, alice.id);
       await expect(saveSearch(null, searchForm({ searchId: String(mine.id), prompt: "a desk" }))).rejects.toThrow(

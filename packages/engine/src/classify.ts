@@ -2,7 +2,8 @@
 //
 // Claude Haiku via OpenRouter's chat API: title + photo + the post's
 // description. A JSON-schema response format pins the reply's shape; zod
-// checks it on the way in.
+// checks it on the way in. The model only scores the fit; the label comes from
+// the score (>= wantScore), so the two can't contradict each other.
 //
 // Fails OPEN: on any error the verdict is 'want' (with `error` set) so a
 // transient hiccup never silently drops a real find — an extra notification is
@@ -19,17 +20,24 @@ import type { Verdict } from "./types";
 /** The model the app uses for classification and the pickup draft (an OpenRouter alias that tracks the latest Haiku). */
 export const CLASSIFIER_MODEL = "~anthropic/claude-haiku-latest";
 
-const SYSTEM =
-  "You filter free items for one person. Given what they're looking for and a single " +
-  "item (title, photo, and the poster's description when available), decide whether it " +
-  "genuinely matches. Be strict — only say 'want' if it actually fits; junk, " +
-  "wrong-category, and vague matches are 'skip'. score is your 0-100 confidence that it " +
-  "matches; reason is under 12 words.";
+/** Score at or above which an item is a 'want', i.e. alerts. Matches the scale in SYSTEM. */
+export const DEFAULT_WANT_SCORE = 70;
+
+const SYSTEM = `You filter free items for one person, who gets a phone alert for each good match. Given what they're looking for and a single item (title, photo, and the poster's description when available), score how well it fits.
+
+score is 0-100 and measures the fit, never how sure you are: an obvious mismatch scores near 0.
+- 90-100: exactly what they asked for, in good condition
+- 70-89: a clear fit, worth an alert
+- 40-69: a partial or doubtful fit, or too worn to be worth the trip
+- 0-39: wrong category, junk, or not a fit
+
+Read broad requests by their purpose. If they want things to resell, 70+ means it would plausibly sell used for $40 or more and is worth the pickup: known brands, working electronics, tools or appliances, solid furniture in good shape. "Could be resold" is not enough. Unless they ask for such things, score these below 70: broken, stained or incomplete items, used mattresses, building leftovers, scrap, consumables, generic low-value household items, and animals.
+
+reason is under 12 words and says what decided the score.`;
 
 const VerdictSchema = z.object({
-  label: z.enum(["want", "skip"]),
-  score: z.number(),
   reason: z.string(),
+  score: z.number(),
 });
 
 const RESPONSE_FORMAT = {
@@ -40,11 +48,10 @@ const RESPONSE_FORMAT = {
     schema: {
       type: "object",
       properties: {
-        label: { type: "string", enum: ["want", "skip"] },
-        score: { type: "integer", description: "0-100 confidence that it matches" },
         reason: { type: "string", description: "under 12 words" },
+        score: { type: "integer", description: "0-100: how well the item fits the request" },
       },
-      required: ["label", "score", "reason"],
+      required: ["reason", "score"],
       additionalProperties: false,
     },
   },
@@ -65,8 +72,13 @@ export function chatText(content: string | ChatContentItems[] | null | undefined
   return (content ?? []).flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 }
 
-export function createClassifier(opts: { client: Pick<OpenRouter, "chat">; model?: string }): Classifier {
-  const { client, model = CLASSIFIER_MODEL } = opts;
+export function createClassifier(opts: {
+  client: Pick<OpenRouter, "chat">;
+  model?: string;
+  /** Score at or above which the item is a 'want'. */
+  wantScore?: number;
+}): Classifier {
+  const { client, model = CLASSIFIER_MODEL, wantScore = DEFAULT_WANT_SCORE } = opts;
 
   async function ask(input: ClassifyInput, withImage: boolean) {
     const content: ChatContentItems[] = [{ type: "text", text: userText(input) }];
@@ -101,9 +113,10 @@ export function createClassifier(opts: { client: Pick<OpenRouter, "chat">; model
         if (input.imageUrl && isBadRequest(err)) out = await ask(input, false);
         else throw err;
       }
+      const score = Math.min(100, Math.max(0, Math.round(out.score)));
       return {
-        label: out.label,
-        score: Math.min(100, Math.max(0, Math.round(out.score))),
+        label: score >= wantScore ? "want" : "skip",
+        score,
         reason: out.reason.slice(0, 140),
       };
     } catch (err) {

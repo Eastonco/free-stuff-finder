@@ -153,7 +153,7 @@ export const matches = pgTable(
   ],
 );
 
-/** Delivery attempts for a 'want' match. status: 'sent' | 'failed' | 'dry_run' */
+/** Delivery attempts for a 'want' match. status: 'sent' | 'failed' | 'dry_run' | 'duplicate' (already alerted for this item) */
 export const notifications = pgTable("notifications", {
   id: serial("id").primaryKey(),
   matchId: bigint("match_id", { mode: "number" })

@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import { isExcluded, parseExcludeFilters } from "../src/filter";
+import { isExcluded, parseExcludeFilters, searchKey } from "../src/filter";
+
+describe("searchKey", () => {
+  it("ignores case, spacing, end punctuation and filter order, and nothing else", () => {
+    const key = searchKey("Anything I can resell", ["broken", "parts"]);
+    expect(searchKey("  anything I can  resell. ", ["Parts", "broken", "parts"])).toBe(key);
+    expect(searchKey("Anything I can resell", ["broken"])).not.toBe(key);
+    expect(searchKey("Anything I can't resell", ["broken", "parts"])).not.toBe(key);
+  });
+});
 
 describe("isExcluded", () => {
   it("matches whole words case-insensitively", () => {

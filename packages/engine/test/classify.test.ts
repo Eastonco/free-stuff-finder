@@ -2,7 +2,7 @@ import type { OpenRouter } from "@openrouter/sdk";
 import { ConnectionError, OpenRouterError } from "@openrouter/sdk/models/errors";
 import { describe, expect, it } from "vitest";
 
-import { CLASSIFIER_MODEL, chatText, createClassifier } from "../src/classify";
+import { CLASSIFIER_MODEL, chatText, createClassifier, DEFAULT_WANT_SCORE } from "../src/classify";
 
 type Send = OpenRouter["chat"]["send"];
 type SentRequest = Parameters<Send>[0];
@@ -47,7 +47,7 @@ const input = {
 
 describe("classify (Haiku via OpenRouter)", () => {
   it("sends text + image with a JSON-schema response format and parses the verdict", async () => {
-    const { client, requests } = stub([reply('{"label":"want","score":91,"reason":"56cm road bike"}')]);
+    const { client, requests } = stub([reply('{"reason":"56cm road bike","score":91}')]);
     expect(await createClassifier({ client })(input)).toEqual({ label: "want", score: 91, reason: "56cm road bike" });
 
     const req = requests[0]!.chatRequest;
@@ -61,21 +61,30 @@ describe("classify (Haiku via OpenRouter)", () => {
   });
 
   it("accepts content returned as parts and tolerates code fences", async () => {
-    const { client } = stub([
-      reply([{ type: "text", text: '```json\n{"label":"skip","score":12,"reason":"kids bike"}\n```' }]),
-    ]);
+    const { client } = stub([reply([{ type: "text", text: '```json\n{"reason":"kids bike","score":12}\n```' }])]);
     expect(await createClassifier({ client })(input)).toEqual({ label: "skip", score: 12, reason: "kids bike" });
   });
 
+  it("takes the label from the score, so they can't disagree", async () => {
+    const label = async (score: number, wantScore?: number) => {
+      const { client } = stub([reply(JSON.stringify({ reason: "r", score }))]);
+      return (await createClassifier({ client, wantScore })(input)).label;
+    };
+    expect(await label(DEFAULT_WANT_SCORE)).toBe("want");
+    expect(await label(DEFAULT_WANT_SCORE - 1)).toBe("skip");
+    expect(await label(75, 80)).toBe("skip");
+    expect(await label(55, 50)).toBe("want");
+  });
+
   it("clamps the score and trims the reason", async () => {
-    const { client } = stub([reply(JSON.stringify({ label: "skip", score: 150, reason: "x".repeat(300) }))]);
+    const { client } = stub([reply(JSON.stringify({ score: 150, reason: "x".repeat(300) }))]);
     const v = await createClassifier({ client })(input);
     expect(v.score).toBe(100);
     expect(v.reason).toHaveLength(140);
   });
 
   it("retries text-only when the image is rejected", async () => {
-    const { client, requests } = stub([httpError(400), reply('{"label":"skip","score":20,"reason":"no"}')]);
+    const { client, requests } = stub([httpError(400), reply('{"reason":"no","score":20}')]);
     expect((await createClassifier({ client })(input)).label).toBe("skip");
     expect(requests).toHaveLength(2);
     expect(requests[1]!.chatRequest.messages[1]!.content).toHaveLength(1);

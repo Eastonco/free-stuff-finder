@@ -38,7 +38,11 @@ const classify: Classifier =
         model: config.CLASSIFIER_MODEL || undefined,
         wantThreshold: config.JEV_WANT_THRESHOLD,
       })
-    : createClassifier({ client: openrouter, model: config.CLASSIFIER_MODEL || undefined });
+    : createClassifier({
+        client: openrouter,
+        model: config.CLASSIFIER_MODEL || undefined,
+        wantScore: config.HAIKU_WANT_SCORE,
+      });
 
 const throttle = createHostThrottle(config.HOST_MIN_INTERVAL_MS);
 const userAgent = config.SCRAPER_USER_AGENT || DEFAULT_USER_AGENT;
